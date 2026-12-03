@@ -170,6 +170,53 @@ def generate_signatures_valid_test_vectors() -> None:
     w.writerows(rows)
   write_file_fingerprint(vec_path)
 
+def generate_signature_verification_vectors() -> None:
+  """Generate verifier-only vectors at the stateful index-width boundary."""
+  structure = bytes([shrincs.FXMSS_SHAPE_UNBALANCED, 9])
+  keypair = shrincs.shrincs_keygen(bytes(range(48)), structure)
+  if isinstance(keypair, shrincs.Err):
+    raise ValueError(f'key generation failed for verification vectors: {keypair.error!r}')
+  seckey, pubkey = keypair
+  message = b'hello'
+  ctx = b'verification-vectors'
+
+  valid: list[tuple[str, bytes]] = []
+  # UXMSS counters 7 and 8 select leaves at depths 8 and 9, respectively.
+  for name, state_ctr, expected_size in (
+    ('stateful-depth-8', 7, 660),
+    ('stateful-depth-9', 8, 677),
+    ('stateless', None, 5777),
+  ):
+    signature = shrincs.shrincs_sign(message, ctx, seckey, state_ctr, None)
+    if isinstance(signature, shrincs.Err):
+      raise ValueError(f'signing failed for {name}: {signature.error!r}')
+    if len(signature) != expected_size:
+      raise ValueError(f'{name}: expected {expected_size} signature bytes, got {len(signature)}')
+    valid.append((name, signature))
+
+  (_, depth_8), (_, depth_9), (_, stateless) = valid
+  cases = [(name, ctx, signature, True) for name, signature in valid]
+  cases.extend([
+    ('stateful-wrong-context', b'', depth_8, False),
+    ('stateful-wrong-depth', ctx, depth_8[:1] + depth_9[1:], False),
+    ('stateless-wrong-context', b'', stateless, False),
+    ('stateless-truncated', ctx, stateless[:-1], False),
+  ])
+
+  rows = []
+  for name, case_ctx, signature, expected_valid in cases:
+    if shrincs.shrincs_verify(message, signature, case_ctx, pubkey) != expected_valid:
+      raise ValueError(f'{name}: expected verification to return {expected_valid}')
+    rows.append([name, message.hex(), case_ctx.hex(), pubkey.hex(), signature.hex(), int(expected_valid)])
+
+  vec_path = path.join('test_vectors', 'signatures_verify.csv')
+  with open(vec_path, 'w', encoding='utf-8', newline='') as fh:
+    w = csv.writer(fh)
+    w.writerow(['case', 'message', 'ctx', 'pubkey', 'signature', 'expected_valid'])
+    w.writerows(rows)
+  write_file_fingerprint(vec_path)
+
+
 def generate_test_vectors():
   try:
     os.mkdir('test_vectors')
@@ -177,6 +224,7 @@ def generate_test_vectors():
     pass
   generate_keygen_vectors()
   generate_signatures_valid_test_vectors()
+  generate_signature_verification_vectors()
 
 if __name__ == "__main__":
   generate_test_vectors()
